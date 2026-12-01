@@ -6,6 +6,8 @@
 #include <iomanip>
 #include <algorithm>
 #include <vector>
+#include <climits>
+#include <ctime>
 using namespace std;
 
 struct Pedido {
@@ -14,43 +16,59 @@ struct Pedido {
     int zona;
 };
 
-struct Camion{
+struct Camion {
     int id;
     int capacidad;
     int capacidadUsada;
     vector<Pedido> pedidos;
 };
 
-bool comparar1(Pedido &a, Pedido &b) {
+// Ordena los pedidos de mayor a menor peso para priorizar los más pesados
+bool comparar1(const Pedido &a, const Pedido &b) {
     return a.peso > b.peso;
 }
 
-bool esCamionValido(vector<vector<int>> costoEntregaTemp,int i,Pedido pedidoElegido,vector<Camion> camiones) {
-    int idCamion=costoEntregaTemp[i][0];
-    if (camiones[idCamion-1].capacidad<camiones[idCamion-1].capacidadUsada+pedidoElegido.peso) {
+// Verifica si el camión aún tiene capacidad disponible en la solución actual
+bool esCamionValido(const vector<vector<int>> &costoEntregaTemp, int i, Pedido pedidoElegido, const vector<Camion> &solucion) {
+    int idCamion = costoEntregaTemp[i][0];
+    if (solucion[idCamion - 1].capacidad < solucion[idCamion - 1].capacidadUsada + pedidoElegido.peso) {
         return false;
     }
     return true;
 }
 
-vector<Camion> faseConstruccion(vector<Camion>&camiones, vector<Pedido> pedidos, vector<vector<int>> costo_entrega) {
-    vector<Camion> solucion;
-    solucion.resize(camiones.size());
-    for(int i = 0; i < camiones.size(); i++) {
-        solucion[i].id = camiones[i].id;
-        solucion[i].capacidad = camiones[i].capacidad;
+// Calcula el costo total de la solución sumando el costo fijo por cada zona atendida por camión
+int calcularCostoTotal(const vector<Camion> &solucion, const vector<vector<int>> &costo_entrega) {
+    int costoTotal = 0;
+    for (int i = 0; i < solucion.size(); i++) {
+        bool atiendeZona1 = false, atiendeZona2 = false;
+        for (int j = 0; j < solucion[i].pedidos.size(); j++) {
+            if (solucion[i].pedidos[j].zona == 1) atiendeZona1 = true;
+            if (solucion[i].pedidos[j].zona == 2) atiendeZona2 = true;
+        }
+        if (atiendeZona1) costoTotal += costo_entrega[i][1];
+        if (atiendeZona2) costoTotal += costo_entrega[i][2];
+    }
+    return costoTotal;
+}
+
+// Fase de construcción GRASP: selecciona pedidos y camiones mediante listas restringidas de candidatos (RCL) con alpha = 0.20
+vector<Camion> faseConstruccion(const vector<Camion> &camiones, vector<Pedido> pedidos, vector<vector<int>> costo_entrega, bool &esFactible) {
+    vector<Camion> solucion = camiones;
+    for (int i = 0; i < solucion.size(); i++) {
         solucion[i].capacidadUsada = 0;
     }
-    vector<vector<int>> costoEntregaTemp=costo_entrega;
-    vector<Pedido> pedidosTemp=pedidos;
+
+    vector<vector<int>> costoEntregaTemp = costo_entrega;
+    vector<Pedido> pedidosTemp = pedidos;
+
     while (!pedidosTemp.empty()) {
-        //primero vemos pedidos y despues camiones
+        // 1. Construcción de RCL1 para seleccionar el pedido (maximizar peso)
         vector<int> RCL1;
         sort(pedidosTemp.begin(), pedidosTemp.end(), comparar1);
-        int beta=pedidosTemp[0].peso;
-        int tau=pedidosTemp[pedidosTemp.size()-1].peso;
-
-        int T = beta+0.20*(tau-beta);
+        int beta = pedidosTemp[0].peso;
+        int tau = pedidosTemp[pedidosTemp.size() - 1].peso;
+        double T = beta - 0.20 * (beta - tau);
 
         for (int i = 0; i < pedidosTemp.size(); ++i) {
             if (pedidosTemp[i].peso >= T) {
@@ -60,93 +78,107 @@ vector<Camion> faseConstruccion(vector<Camion>&camiones, vector<Pedido> pedidos,
 
         if (RCL1.empty()) break;
 
-        int indrand=rand()%RCL1.size();
-        int indElegido=RCL1[indrand];
-
+        int indElegido = RCL1[rand() % RCL1.size()];
         Pedido pedidoElegido = pedidosTemp[indElegido];
 
-        //segundo, vemos el camion a elegir, debe ser menor costo posible
-
+        // 2. Construcción de RCL2 para seleccionar el camión (minimizar costo de entrega)
         vector<int> RCL2;
-
-        sort(costoEntregaTemp.begin(), costoEntregaTemp.end(), [&](vector<int>& a, vector<int>& b) {
-            return a[pedidoElegido.zona]<b[pedidoElegido.zona];
+        sort(costoEntregaTemp.begin(), costoEntregaTemp.end(), [&](const vector<int> &a, const vector<int> &b) {
+            return a[pedidoElegido.zona] < b[pedidoElegido.zona];
         });
 
-        int beta2=costoEntregaTemp[0][pedidoElegido.zona];
-        int tau2=costoEntregaTemp[costoEntregaTemp.size()-1][pedidoElegido.zona];
+        int beta2 = costoEntregaTemp[0][pedidoElegido.zona];
+        int tau2 = costoEntregaTemp[costoEntregaTemp.size() - 1][pedidoElegido.zona];
+        double T2 = beta2 + 0.20 * (tau2 - beta2);
 
-        int T2=beta2+0.20*(tau2-beta2);
-        //cambiariamos la seleccion del RCL a solo los que no tienen el carro lleno
+        // Filtramos solo camiones que cumplen el umbral T2 y tienen capacidad en 'solucion'
         for (int i = 0; i < costoEntregaTemp.size(); ++i) {
-            if (costoEntregaTemp[i][pedidoElegido.zona]<=T2 and esCamionValido(costoEntregaTemp, i, pedidoElegido, camiones)) {
+            if (costoEntregaTemp[i][pedidoElegido.zona] <= T2 && esCamionValido(costoEntregaTemp, i, pedidoElegido, solucion)) {
                 RCL2.push_back(i);
             }
         }
 
-        if (RCL2.empty()) break;
+        // Si ningún camión dentro del RCL2 tiene espacio, buscamos entre todos los camiones disponibles
+        if (RCL2.empty()) {
+            for (int i = 0; i < costoEntregaTemp.size(); ++i) {
+                if (esCamionValido(costoEntregaTemp, i, pedidoElegido, solucion)) {
+                    RCL2.push_back(i);
+                }
+            }
+        }
 
-        int idrand2=rand()%RCL2.size();
-        int indElegido2=RCL2[idrand2];
+        // Si definitivamente no cabe en ningún camión, la solución no es factible
+        if (RCL2.empty()) {
+            esFactible = false;
+            return solucion;
+        }
 
-        vector<int> costoDeCamionElegido=costoEntregaTemp[indElegido2];
+        int indElegido2 = RCL2[rand() % RCL2.size()];
+        int idCamionE = costoEntregaTemp[indElegido2][0];
 
-        int idCamionE=costoDeCamionElegido[0];
-        solucion[idCamionE-1].capacidadUsada+=pedidoElegido.peso;
-        solucion[idCamionE-1].pedidos.push_back(pedidoElegido);
+        solucion[idCamionE - 1].capacidadUsada += pedidoElegido.peso;
+        solucion[idCamionE - 1].pedidos.push_back(pedidoElegido);
 
-        pedidosTemp.erase(pedidosTemp.begin()+indElegido);
+        pedidosTemp.erase(pedidosTemp.begin() + indElegido);
     }
 
+    esFactible = pedidosTemp.empty();
     return solucion;
 }
 
-void grasp(vector<Camion>& camiones, const vector<Pedido> pedidos,const vector<vector<int>>costo_entrega) {
+// Ejecuta 1000 iteraciones de construcción GRASP, guarda la mejor solución factible y muestra el resultado
+void grasp(const vector<Camion> &camiones, const vector<Pedido> &pedidos, const vector<vector<int>> &costo_entrega) {
     vector<Camion> solucionGlobal;
+    int mejorCosto = INT_MAX;
     srand(time(NULL));
+
     for (int i = 0; i < 1000; i++) {
-        vector<Camion> solucionLocal = faseConstruccion(camiones, pedidos, costo_entrega);
+        bool esFactible = false;
+        vector<Camion> solucionLocal = faseConstruccion(camiones, pedidos, costo_entrega, esFactible);
 
-        solucionGlobal=solucionLocal;
-    }
-
-    cout<<"Mostrar"<<endl;
-    for (int i = 0; i < solucionGlobal.size(); ++i) {
-        cout<<" Camion "<<i<<" -> Pedidos: ";
-        for (int j = 0; j < solucionGlobal[i].pedidos.size(); ++j) {
-            cout<<solucionGlobal[i].pedidos[j].id<<" ";
+        if (esFactible) {
+            int costoLocal = calcularCostoTotal(solucionLocal, costo_entrega);
+            if (costoLocal < mejorCosto) {
+                mejorCosto = costoLocal;
+                solucionGlobal = solucionLocal;
+            }
         }
-        cout<<" Uso total: "<<solucionGlobal[i].capacidadUsada<<"/"<<solucionGlobal[i].capacidad;
-        cout<<endl;
     }
 
-
+    // Impresión con el formato exacto solicitado en el examen
+    for (int i = 0; i < solucionGlobal.size(); ++i) {
+        cout << "Camion " << solucionGlobal[i].id << ": ";
+        for (int j = 0; j < solucionGlobal[i].pedidos.size(); ++j) {
+            cout << solucionGlobal[i].pedidos[j].id;
+            if (j < solucionGlobal[i].pedidos.size() - 1) cout << ", ";
+        }
+        cout << " - " << solucionGlobal[i].capacidadUsada << "/" << solucionGlobal[i].capacidad << " kg" << endl;
+    }
+    cout << "Costo total: " << mejorCosto << " soles" << endl;
 }
 
-int main(){
-    int N=3;
-    vector<Camion> camiones={
-        {1,40},
-        {2,35},
-        {3,50}
+int main() {
+    vector<Camion> camiones = {
+        {1, 40, 0, {}},
+        {2, 35, 0, {}},
+        {3, 50, 0, {}}
     };
 
-    vector<Pedido> pedidos={
-        {'A',15,1},
-        {'B',10,2},
-        {'C',20,1},
-        {'D',12,2},
-        {'E',8,1},
-        {'F',18,2},
+    vector<Pedido> pedidos = {
+        {'A', 15, 1},
+        {'B', 10, 2},
+        {'C', 20, 1},
+        {'D', 12, 2},
+        {'E', 8, 1},
+        {'F', 18, 2}
     };
 
-    vector<vector<int>>costo_entrega={
-        {1,4,9},
-        {2,7,3},
-        {3,5,6}
+    vector<vector<int>> costo_entrega = {
+        {1, 4, 9},
+        {2, 7, 3},
+        {3, 5, 6}
     };
 
     grasp(camiones, pedidos, costo_entrega);
-
-
+    return 0;
 }
